@@ -13,13 +13,6 @@
     "addon": true
   },
   {
-    "id": "wb-llm",
-    "type": "llm-config",
-    "name": "Open WebUI auto",
-    "baseUrl": "http://192.168.1.18:31028/api",
-    "model": "auto"
-  },
-  {
     "id": "wu-db",
     "type": "sqlitedb",
     "db": "/config/node-red/water.db",
@@ -116,7 +109,6 @@
     "y": 300,
     "wires": [
       [
-        "wu-bot-collect",
         "wu-db-rec"
       ]
     ]
@@ -204,268 +196,6 @@
         "bk-mail"
       ]
     ]
-  },
-  {
-    "id": "wu-bot-collect",
-    "type": "function",
-    "z": "wu-tab",
-    "name": "Observer: mirror state, learn normal ranges",
-    "func": "if(msg.topic!=='ha_state')return null;\nconst now=Date.now();\nconst b=flow.get('bot')||{cur:{},seen:{},since:{},tank:[],tds:[],tr:[],probes:[],started:now,lastLlm:0,busy:false,alertSig:'',fails:0,stats:{},recent:{pf:[],pt:[],vf:[],vt:[]},lastSample:{},dev:{},regime:'unknown',regimeSince:now,pumpOffSince:now,valveHadWater:false};\nb.stats=b.stats||{};b.recent=b.recent||{pf:[],pt:[],vf:[],vt:[]};b.lastSample=b.lastSample||{};b.dev=b.dev||{};\nconst q=msg.payload||msg.data||{};const e=q.event||q;\nconst eid=e.entity_id||e.entityId||msg.entity_id;\nconst ns=e.new_state;\nlet v=ns&&typeof ns==='object'?ns.state:(e.state!==undefined?e.state:ns);\nif(v&&typeof v==='object'&&'state'in v)v=v.state;\nconst map={'sensor.esp32_motor_tds_sensor_ppm':'tds','sensor.esp32_motor_water_flow_rate':'flow','sensor.esp32_tank_water_level':'tank','sensor.water_motor_pump_runtime_today':'runtime','switch.esp32_motor_drain_valve_switch':'valve','switch.water_motor_pump':'pump','input_select.water_supply_day_selector':'day'};\nconst key=map[eid];\nif(!key)return null;\nfunction upd(s,x,alpha){\n  if(!s)s={n:0,mean:0,v:0,min:x,max:x};\n  s.n+=1;const a=s.n<50?1/s.n:alpha;const d=x-s.mean;\n  s.mean+=a*d;s.v=(1-a)*(s.v+a*d*d);s.min=Math.min(s.min,x);s.max=Math.max(s.max,x);\n  return s;\n}\nconst isNum=['tds','flow','tank','runtime'].includes(key);\nconst prev=b.cur[key];\nconst n=Number(v);\nconst val=isNum?(Number.isFinite(n)?n:null):String(v);\nb.cur[key]=val;\nb.seen[key]=now;\nconst c=b.cur;\nif(isNum&&val!==null){\n  if(key==='tds'){b.tds.push(val);if(b.tds.length>60)b.tds.shift();}\n  if(key==='tank'){const last=b.tank[b.tank.length-1];if(!last||now-last.t>=60000||Math.abs(val-last.v)>=0.25)b.tank.push({t:now,v:val});while(b.tank.length&&now-b.tank[0].t>3*3600000)b.tank.shift();}\n}\nlet out=null;\nif(key==='pump'||key==='valve'){\n  if(prev===undefined){b.since[key]=now;}\n  else if(prev!==val){\n    b.since[key]=now;\n    b.tr.push({t:now,k:key,s:val});if(b.tr.length>40)b.tr.shift();\n    if(key==='valve'&&val==='on'){b.probes.push(now);while(b.probes.length&&now-b.probes[0]>3600000)b.probes.shift();}\n    if(key==='pump'&&val==='off')b.pumpOffSince=now;\n    out={topic:'wake',reason:`${key} ${prev} to ${val}`};\n  }\n}\n// operating regime: pump running, valve open, or both off\nconst reg=(c.pump==='on'&&c.valve==='off')?'pump':(c.valve==='on'&&c.pump==='off')?'valve':(c.pump==='off'&&c.valve==='off')?'idle':'other';\nif(reg!==b.regime){\n  const dur=now-b.regimeSince;\n  if(b.regime==='pump'&&dur>=120000)b.stats.pump_run_min=upd(b.stats.pump_run_min,dur/60000,0.05);\n  if(b.regime==='valve'&&b.valveHadWater&&dur>=2000)b.stats.valve_open_s=upd(b.stats.valve_open_s,dur/1000,0.05);\n  b.regime=reg;b.regimeSince=now;b.recent={pf:[],pt:[],vf:[],vt:[]};b.valveHadWater=false;\n}\n// learn from settled, healthy samples (throttled to one per 5 s per metric)\nconst settle=reg==='pump'?40000:(reg==='valve'?4000:null);\nif(settle!==null&&now-b.regimeSince>=settle&&(key==='flow'||key==='tds')&&val!==null){\n  const slot=(reg==='pump'?'p':'v')+(key==='flow'?'f':'t');\n  const arr=b.recent[slot];arr.push(val);if(arr.length>12)arr.shift();\n  if(reg==='valve'&&key==='flow'&&val>0)b.valveHadWater=true;\n  const metric=(reg==='pump'?'pump_':'valve_')+key;\n  const moving=Number.isFinite(c.flow)&&c.flow>0;\n  if(moving&&!b.dev[metric]&&now-(b.lastSample[metric]||0)>=5000){\n    b.lastSample[metric]=now;\n    b.stats[metric]=upd(b.stats[metric],val,reg==='pump'?0.0005:0.01);\n  }\n}\nflow.set('bot',b);\nreturn out;",
-    "outputs": 1,
-    "timeout": 0,
-    "noerr": 0,
-    "initialize": "",
-    "finalize": "",
-    "libs": [],
-    "x": 470,
-    "y": 700,
-    "wires": [
-      [
-        "wu-bot-gate"
-      ]
-    ]
-  },
-  {
-    "id": "wu-bot-beat",
-    "type": "inject",
-    "z": "wu-tab",
-    "name": "Heartbeat 5 min",
-    "props": [
-      {
-        "p": "topic",
-        "v": "beat",
-        "vt": "str"
-      }
-    ],
-    "repeat": "300",
-    "crontab": "",
-    "once": true,
-    "onceDelay": "20",
-    "topic": "",
-    "payload": "",
-    "payloadType": "date",
-    "x": 190,
-    "y": 760,
-    "wires": [
-      [
-        "wu-bot-gate"
-      ]
-    ]
-  },
-  {
-    "id": "wu-bot-manual",
-    "type": "inject",
-    "z": "wu-tab",
-    "name": "Run a report now (manual)",
-    "props": [
-      {
-        "p": "topic",
-        "v": "manual",
-        "vt": "str"
-      }
-    ],
-    "repeat": "",
-    "crontab": "",
-    "once": false,
-    "onceDelay": 0.1,
-    "topic": "",
-    "payload": "",
-    "payloadType": "date",
-    "x": 210,
-    "y": 820,
-    "wires": [
-      [
-        "wu-bot-gate"
-      ]
-    ]
-  },
-  {
-    "id": "wu-bot-gate",
-    "type": "function",
-    "z": "wu-tab",
-    "name": "Observer: checks vs learned normal, controller view, rate limit",
-    "func": "const b=flow.get('bot');\nif(!b)return null;\nconst now=Date.now();\nconst c=b.cur||{};\nconst S=b.stats=b.stats||{};\nb.dev=b.dev||{};\nconst min=(ms)=>Math.round(ms/60000);\nconst r1=(x)=>Math.round(x*10)/10;\nconst t12=(ms)=>new Intl.DateTimeFormat('en-US',{timeZone:'Asia/Kolkata',hour:'numeric',minute:'2-digit',hour12:true}).format(new Date(ms)).replace(/\\u202f/g,' ');\nconst ist=(ms)=>new Intl.DateTimeFormat('en-US',{timeZone:'Asia/Kolkata',month:'short',day:'numeric',hour:'numeric',minute:'2-digit',hour12:true}).format(new Date(ms)).replace(/\\u202f/g,' ');\nfunction median(a){if(!a.length)return null;const s=a.slice().sort((x,y)=>x-y);const m=s.length>>1;return s.length%2?s[m]:(s[m-1]+s[m])/2;}\nfunction upd(s,x,alpha){\n  if(!s)s={n:0,mean:0,v:0,min:x,max:x};\n  s.n+=1;const a=s.n<50?1/s.n:alpha;const d=x-s.mean;\n  s.mean+=a*d;s.v=(1-a)*(s.v+a*d*d);s.min=Math.min(s.min,x);s.max=Math.max(s.max,x);\n  return s;\n}\nconst sdOf=(s)=>Math.sqrt(Math.max(s.v,0));\nconst MINN={pump_flow:360,pump_tds:360,valve_flow:20,valve_tds:20,tank_rise_10min:6,tank_fall_60min:6,pump_run_min:5,valve_open_s:5};\nconst FLOOR={pump_flow:(m)=>Math.max(0.03*Math.abs(m),2),pump_tds:(m)=>Math.max(0.03*Math.abs(m),2),valve_flow:(m)=>Math.max(0.03*Math.abs(m),2),valve_tds:(m)=>Math.max(0.03*Math.abs(m),2),tank_rise_10min:()=>0.25,tank_fall_60min:()=>0.5,pump_run_min:(m)=>Math.max(0.25*m,5),valve_open_s:(m)=>Math.max(0.3*m,5)};\nconst ready=(k)=>Boolean(S[k]&&S[k].n>=MINN[k]);\nfunction check(k,x){\n  if(!ready(k)||x===null||!Number.isFinite(x)){delete b.dev[k];return null;}\n  const z=(x-S[k].mean)/Math.max(sdOf(S[k]),FLOOR[k](S[k].mean));\n  if(Math.abs(z)>4){b.dev[k]=true;return `${k.toUpperCase()}_${z<0?'LOW':'HIGH'}_VS_NORMAL`;}\n  delete b.dev[k];return null;\n}\nfunction rate(minutes){\n  if(!Number.isFinite(c.tank)||!b.tank.length)return null;\n  const cutoff=now-minutes*60000;\n  const old=b.tank.find(x=>x.t>=cutoff);\n  if(!old||now-old.t<minutes*60000*0.6)return null;\n  return (c.tank-old.v)*(minutes/((now-old.t)/60000));\n}\nconst age=(k)=>b.seen&&b.seen[k]?Math.round((now-b.seen[k])/1000):null;\nconst tdsMed=median(b.tds);\nconst pumpOnMin=c.pump==='on'&&b.since.pump?min(now-b.since.pump):0;\nconst valveOnSec=c.valve==='on'&&b.since.valve?Math.round((now-b.since.valve)/1000):0;\nconst f=flow.get('waterSupplyState')||{};\nif(f.phase!==b.ctrlPhase){b.ctrlPhase=f.phase;b.ctrlPhaseSince=now;}\nconst phaseSec=Math.round((now-(b.ctrlPhaseSince||now))/1000);\nconst flags=[];\n// controller health\nif(!f.lastTick||now-f.lastTick>30000)flags.push('CONTROLLER_NOT_TICKING');\nconst stuck={waiting_state:120,interlock_fault:30,closing_for_pump:60,probe:60};\nif(stuck[f.phase]!==undefined&&phaseSec>stuck[f.phase])flags.push(`CONTROLLER_STUCK_${String(f.phase).toUpperCase()}_${phaseSec}S`);\n// fixed safety rules (not learned)\nfor(const k of ['flow','tds','tank']){if(b.seen&&b.seen[k]&&c[k]===null)flags.push(`SENSOR_UNAVAILABLE_${k.toUpperCase()}`);}\nif(!['on','off'].includes(c.pump)&&now-b.started>120000)flags.push('PUMP_STATE_'+String(c.pump).toUpperCase());\nif(!['on','off'].includes(c.valve)&&now-b.started>120000)flags.push('VALVE_STATE_'+String(c.valve).toUpperCase());\nif(c.pump==='on'&&c.valve==='on')flags.push('PUMP_AND_VALVE_BOTH_ON');\n// learned-baseline checks\nconst regimeMin=(now-(b.regimeSince||now))/60000;\nif(b.regime==='pump'&&regimeMin>=1){\n  const f=check('pump_flow',median(b.recent.pf.length>=6?b.recent.pf:[]));if(f)flags.push(f);\n  const t=check('pump_tds',median(b.recent.pt.length>=6?b.recent.pt:[]));if(t)flags.push(t);\n}else{delete b.dev.pump_flow;delete b.dev.pump_tds;}\nif(b.regime==='valve'&&Number.isFinite(c.flow)&&c.flow>0){\n  const f=check('valve_flow',median(b.recent.vf.length>=2?b.recent.vf:[]));if(f)flags.push(f);\n  const t=check('valve_tds',median(b.recent.vt.length>=2?b.recent.vt:[]));if(t)flags.push(t);\n}else{delete b.dev.valve_flow;delete b.dev.valve_tds;}\nif(b.regime==='pump'&&regimeMin>=15){\n  const r=rate(10);\n  if(r!==null){const f=check('tank_rise_10min',r);if(f)flags.push(f);if(!b.dev.tank_rise_10min&&now-(b.lastSample.tank_rise||0)>=300000){b.lastSample.tank_rise=now;S.tank_rise_10min=upd(S.tank_rise_10min,r,0.02);}}\n}\nif(b.regime!=='pump'&&b.pumpOffSince&&now-b.pumpOffSince>=3600000){\n  const r=rate(60);\n  if(r!==null){const f=check('tank_fall_60min',r);if(f)flags.push(f);if(!b.dev.tank_fall_60min&&now-(b.lastSample.tank_fall||0)>=600000){b.lastSample.tank_fall=now;S.tank_fall_60min=upd(S.tank_fall_60min,r,0.02);}}\n}\nif(c.pump==='on'&&ready('pump_run_min')){const lim=S.pump_run_min.mean+4*Math.max(sdOf(S.pump_run_min),FLOOR.pump_run_min(S.pump_run_min.mean));if(pumpOnMin>lim)flags.push(`PUMP_RUN_LONG_${pumpOnMin}MIN_VS_NORMAL_${Math.round(S.pump_run_min.mean)}`);}\nif(c.valve==='on'){const lim=ready('valve_open_s')?S.valve_open_s.mean+4*Math.max(sdOf(S.valve_open_s),FLOOR.valve_open_s(S.valve_open_s.mean)):60;if(valveOnSec>lim)flags.push(`VALVE_OPEN_${valveOnSec}S_VS_NORMAL`);}\nif(f.manual){const keep=flags.filter(x=>/^(SENSOR_UNAVAILABLE|CONTROLLER_NOT_TICKING)/.test(x));flags.length=0;keep.forEach(x=>flags.push(x));}\n// baselines summary for the report\nconst base={};const learning=[];\nfor(const k of Object.keys(MINN)){\n  const s=S[k];\n  if(!s){learning.push(k);continue;}\n  base[k]=`${r1(s.mean)} +/- ${r1(sdOf(s))} (range ${r1(s.min)} to ${r1(s.max)}, n=${s.n}${ready(k)?'':', still learning'})`;\n  if(!ready(k))learning.push(k);\n}\nconst t30=rate(30),t60=rate(60);\nconst digest={time_ist:ist(now),tank_pct:Number.isFinite(c.tank)?r1(c.tank):null,tank_change_30min:t30===null?null:r1(t30),tank_change_60min:t60===null?null:r1(t60),flow:c.flow,tds_last:Number.isFinite(c.tds)?r1(c.tds):null,tds_median_last60:tdsMed===null?null:Math.round(tdsMed),pump:c.pump,pump_minutes_in_state:b.since.pump?min(now-b.since.pump):null,pump_runtime_today_min:Number.isFinite(c.runtime)?Math.round(c.runtime*60):null,valve:c.valve,valve_seconds_in_state:b.since.valve?Math.round((now-b.since.valve)/1000):null,valve_openings_last_hour:(b.probes||[]).filter(x=>now-x<=3600000).length,day_state:c.day,recent_changes:(b.tr||[]).slice(-8).map(x=>`${ist(x.t)} ${x.k} ${x.s}`),learned_normal:base,still_learning:learning,controller:{phase:f.phase||null,paused:Boolean(f.pause),open_event:f.ev?{id:f.ev.id,kind:f.ev.kind,minutes_open:min(now-f.ev.openedAt),pump_runs:f.ev.runs,minutes_pumped:Math.round((f.ev.runMs||0)/60000),target_met:f.ev.targetMet,tank_at_start:f.ev.tankStart===null?null:r1(f.ev.tankStart),last_failure:f.ev.lastFail}:null,recent_events:(f.events||[]).slice(-3).map(e=>`${e.id} ${e.grade} (${e.reason})`)},flags};\nconst sig=flags.join('|');\nlet alertMsg=null;\nif(sig!==b.alertSig){\n  alertMsg=flags.length?{botId:'water_bot_alert',botTitle:'Water bot ALERT '+t12(now),botMessage:'Active flags: '+flags.join(', ')+'\\n'+`Tank ${Number.isFinite(c.tank)?r1(c.tank):c.tank}%, flow ${c.flow}, TDS ${Number.isFinite(c.tds)?Math.round(c.tds):c.tds}, pump ${c.pump}, valve ${c.valve}.`}:(b.alertSig?{botId:'water_bot_alert',botTitle:'Water bot: flags cleared '+t12(now),botMessage:'No active flags.'}:null);\n  b.alertSig=sig;\n}\nlet llmMsg=null;\nconst isWake=msg.topic==='wake';\nif(b.busy&&now-(b.busyAt||0)>180000)b.busy=false;\nconst due=!b.busy&&(!isWake||now-(b.lastLlm||0)>=60000);\nif(due){\n  b.busy=true;b.busyAt=now;b.lastLlm=now;\n  b.pendingCtx={reason:msg.topic==='manual'?'manual run':(isWake?msg.reason:'scheduled'),flags};\n  llmMsg={payload:'Current data (JSON):\\n'+JSON.stringify(digest)+'\\nReason for this report: '+b.pendingCtx.reason+'.\\nWrite the report now.'};\n}\nflow.set('bot',b);\nreturn [llmMsg,alertMsg];\n",
-    "outputs": 2,
-    "timeout": 0,
-    "noerr": 0,
-    "initialize": "",
-    "finalize": "",
-    "libs": [],
-    "x": 720,
-    "y": 760,
-    "wires": [
-      [
-        "wu-llm-call"
-      ],
-      [
-        "wu-bot-notify"
-      ]
-    ]
-  },
-  {
-    "id": "wu-llm-call",
-    "type": "llm-call",
-    "z": "wu-tab",
-    "name": "qwen2.5:7b report",
-    "llmConfig": "wb-llm",
-    "systemPrompt": "You are the monitoring assistant for a household water-supply system (pump, drain valve, tank, flow and TDS sensors) and its controller. You only observe and advise; you cannot control anything. Use only the data given and never invent numbers. The system learns its own normal ranges from past readings (learned_normal). Flags come from fixed safety rules (pump and valve never on together, sensors and the controller must keep reporting) or from readings that depart far from the learned normal. The controller grades each supply spell as an event (open_event, recent_events); mention an open event or a recent unsuccessful one. The controller opens the drain valve for a few seconds about every 15 minutes to check for water; that is normal. A sensor whose value does not change is normal; only a sensor reported unavailable is a problem. If the controller phase is manual, a person has taken manual control of the pump and valve; do not raise concerns about their actions. If still_learning is not empty, say those baselines are still being learned and do not judge those readings as good or bad. Do not assume any fixed limits. If flags are listed, explain them plainly. Reply in exactly this format: STATUS: OK or WATCH or ALERT, then FINDINGS: with up to 3 short bullets, then SUGGEST: one short suggestion or none. Keep the whole reply under 70 words.",
-    "temperature": 0.2,
-    "jsonMode": false,
-    "maxTokens": 300,
-    "x": 980,
-    "y": 720,
-    "wires": [
-      [
-        "wu-bot-report"
-      ]
-    ]
-  },
-  {
-    "id": "wu-bot-report",
-    "type": "function",
-    "z": "wu-tab",
-    "name": "Format report",
-    "func": "const b=flow.get('bot')||{};\nb.busy=false;\nconst text=String(msg.payload||'').trim();\nif(!text){b.fails=(b.fails||0)+1;b.lastError='empty model reply';flow.set('bot',b);return null;}\nb.fails=0;b.lastReportAt=Date.now();\nconst ctx=b.pendingCtx||{};\nb.reports=b.reports||[];\nb.reports.push({t:Date.now(),reason:ctx.reason,flags:ctx.flags,text:text.slice(0,600)});\nif(b.reports.length>48)b.reports.shift();\nflow.set('bot',b);\nconst m=/STATUS:\\s*(OK|WATCH|ALERT)/i.exec(text);\nlet status=m?m[1].toUpperCase():'WATCH';\nif((ctx.flags||[]).length&&status==='OK')status='WATCH';\nconst hhmm=new Intl.DateTimeFormat('en-US',{timeZone:'Asia/Kolkata',hour:'numeric',minute:'2-digit',hour12:true}).format(new Date()).replace(/\\u202f/g,' ');\nconst head=(ctx.flags&&ctx.flags.length)?'Flags: '+ctx.flags.join(', ')+'\\n':'';\nreturn {botId:'water_bot',botTitle:'Water bot '+status+' '+hhmm,botMessage:head+text+'\\n('+(ctx.reason||'scheduled')+')',payload:text};",
-    "outputs": 1,
-    "timeout": 0,
-    "noerr": 0,
-    "initialize": "",
-    "finalize": "",
-    "libs": [],
-    "x": 1180,
-    "y": 720,
-    "wires": [
-      [
-        "wu-bot-notify",
-        "wu-bot-debug"
-      ]
-    ]
-  },
-  {
-    "id": "wu-bot-catch",
-    "type": "catch",
-    "z": "wu-tab",
-    "name": "model call failed",
-    "scope": [
-      "wu-llm-call"
-    ],
-    "uncaught": false,
-    "x": 980,
-    "y": 800,
-    "wires": [
-      [
-        "wu-bot-fail"
-      ]
-    ]
-  },
-  {
-    "id": "wu-bot-fail",
-    "type": "function",
-    "z": "wu-tab",
-    "name": "Record failure",
-    "func": "const b=flow.get('bot')||{};\nb.busy=false;\nb.fails=(b.fails||0)+1;\nb.lastError=String((msg.error&&msg.error.message)||'model call failed').slice(0,160);\nflow.set('bot',b);\nreturn null;",
-    "outputs": 1,
-    "timeout": 0,
-    "noerr": 0,
-    "initialize": "",
-    "finalize": "",
-    "libs": [],
-    "x": 1180,
-    "y": 800,
-    "wires": [
-      []
-    ]
-  },
-  {
-    "id": "wu-bot-watch",
-    "type": "inject",
-    "z": "wu-tab",
-    "name": "Watchdog 60 s",
-    "props": [
-      {
-        "p": "topic",
-        "v": "watch",
-        "vt": "str"
-      }
-    ],
-    "repeat": "60",
-    "crontab": "",
-    "once": true,
-    "onceDelay": "30",
-    "topic": "",
-    "payload": "",
-    "payloadType": "date",
-    "x": 190,
-    "y": 880,
-    "wires": [
-      [
-        "wu-bot-watchdog"
-      ]
-    ]
-  },
-  {
-    "id": "wu-bot-watchdog",
-    "type": "function",
-    "z": "wu-tab",
-    "name": "Bot stall check",
-    "func": "const b=flow.get('bot');\nif(!b)return null;\nconst now=Date.now();\nconst age=now-(b.lastReportAt||b.started||now);\nif(age>=900000&&!b.stallSent){\n  b.stallSent=true;flow.set('bot',b);\n  return {botId:'water_bot_stall',botTitle:'Water bot stalled',botMessage:'No bot report for '+Math.round(age/60000)+' min. The Ollama PC may be off or asleep, or the model is not answering. The water system keeps running on its own. Last error: '+(b.lastError||'none')+'.'};\n}\nif(age<900000&&b.stallSent){\n  b.stallSent=false;flow.set('bot',b);\n  return {botId:'water_bot_stall',botTitle:'Water bot recovered',botMessage:'Reports have resumed.'};\n}\nreturn null;",
-    "outputs": 1,
-    "timeout": 0,
-    "noerr": 0,
-    "initialize": "",
-    "finalize": "",
-    "libs": [],
-    "x": 460,
-    "y": 880,
-    "wires": [
-      [
-        "wu-bot-notify"
-      ]
-    ]
-  },
-  {
-    "id": "wu-bot-notify",
-    "type": "api-call-service",
-    "z": "wu-tab",
-    "name": "Home Assistant notification",
-    "server": "7e55f602.47a88",
-    "version": 7,
-    "debugenabled": false,
-    "action": "persistent_notification.create",
-    "floorId": [],
-    "areaId": [],
-    "deviceId": [],
-    "entityId": [],
-    "labelId": [],
-    "data": "{\"message\": botMessage, \"title\": botTitle, \"notification_id\": botId}",
-    "dataType": "jsonata",
-    "mergeContext": "",
-    "mustacheAltTags": false,
-    "outputProperties": [],
-    "queue": "none",
-    "blockInputOverrides": false,
-    "x": 1260,
-    "y": 880,
-    "wires": [
-      []
-    ]
-  },
-  {
-    "id": "wu-bot-debug",
-    "type": "debug",
-    "z": "wu-tab",
-    "name": "Bot report",
-    "active": true,
-    "tosidebar": true,
-    "console": false,
-    "tostatus": true,
-    "complete": "payload",
-    "targetType": "msg",
-    "statusVal": "payload",
-    "statusType": "msg",
-    "x": 1400,
-    "y": 720,
-    "wires": []
   },
   {
     "id": "wu-mail-fn",
@@ -598,7 +328,7 @@
     "type": "function",
     "z": "wu-tab",
     "name": "Build dashboard status values (only changes)",
-    "func": "const s=flow.get('waterSupplyState');const b=flow.get('bot')||{};\nif(!s)return null;\nconst now=Date.now();\nconst t12=(ms)=>new Intl.DateTimeFormat('en-US',{timeZone:'Asia/Kolkata',hour:'numeric',minute:'2-digit',hour12:true}).format(new Date(ms)).replace(/ /g,' ');\nconst hm=t12;\nconst dstr=(ms)=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata'}).format(new Date(ms));\nconst mins=(ms)=>Math.round(ms/60000);\nconst cut=(t)=>String(t).slice(0,255);\nlet st;\nif(!s.lastTick||now-s.lastTick>30000)st='NOT RUNNING: controller has not ticked for '+Math.round((now-(s.lastTick||now))/60000)+' min';\nelse if(s.pause)st='Paused (No Water Day)';\nelse if(s.phase==='manual')st='Manual control: '+Math.max(0,Math.round(((s.manualSince||now)+5400000-now)/60000))+' min left, automatic control is paused';\nelse if(s.phase==='probe')st='Probing: valve open for 3 seconds';\nelse if(s.phase==='drain')st='5-min flush: drain open, watching TDS ('+Math.max(0,Math.round((((s.drain&&s.drain.startedAt)||now)+300000-now)/60000))+' min left)';\nelse if(s.phase==='closing_for_pump')st='Starting pump pulse';\nelse if(s.phase==='pumping')st=(s.run&&s.run.accepted===false?'Pump pulse: checking TDS for 50 s':'Filling for '+mins(now-((s.run&&s.run.startedAt)||now))+' min, TDS accepted')+(Number.isFinite(s.flow)?', flow '+Math.round(s.flow*10)/10:'');\nelse if(s.phase==='waiting_state')st='Waiting for device states';\nelse if(s.phase==='interlock_fault')st='FAULT: pump and valve both on, recovering';\nelse{const lp=global.get('leanParams')||{};const win=Boolean(lp.windowEnabled);const w0=win?(lp.windowStartMin||720):0,w1=win?(lp.windowEndMin||1080):1440;const q={};for(const x of new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Kolkata',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date(now)))if(x.type!=='literal')q[x.type]=x.value;const mm=Number(q.hour)*60+Number(q.minute);const clock=(m)=>{const h=Math.floor(m/60),mi=m%60;return (h%12||12)+':'+String(mi).padStart(2,'0')+' '+(h<12?'AM':'PM');};\nconst se=global.get('supplyExpect');const rest=Boolean(se&&se.date===dstr(now)&&se.expected==='none'&&!s.fe&&!s.ev);const wEnd=w1;\n// 23 Nov 2026: wording for controller v6 (3 s probes every 15 min, round the clock unless a window is set; 5-min flushes every 15 min until TDS falls; pump pulses every 30 min after weak flow).\nconst fe=s.fe;const sc=s.stopCause||{};const every=rest?'30':'15';\nif(s.done)st='Pumping done for today'+(sc.category==='target'?': tank reached 91%, valve-only probes continue':(sc.category==='supply'?': two pump pulses found no good flow':''));\nelse if(fe&&fe.confirmed&&s.nextPumpAt>now)st='Water found at '+hm(fe.firstFlowAt)+'; next pump pulse at '+hm(s.nextPumpAt)+(fe.mode==='pulse'&&sc.category==='supply'?' (every 30 min after weak flow)':'');\nelse if(fe&&fe.confirmed&&fe.nextDrainAt&&now<fe.nextDrainAt)st='Water found at '+hm(fe.firstFlowAt)+'; TDS not falling yet, next 5-min flush at '+hm(fe.nextDrainAt);\nelse if(fe&&fe.confirmed)st='Water found at '+hm(fe.firstFlowAt)+'; starting a 5-min flush';\nelse if(win&&mm<w0)st='Idle, probes start at '+clock(w0);else if(win&&mm>=wEnd)st='Idle, probing is over for today (next at '+clock(w0)+')';else st=((s.learn&&!s.learn.done)?'Learning ('+s.learn.supply+'/2 supply, '+s.learn.fill+'/2 fill, '+s.learn.completed+'/1 completed), 5-second probe every 15 minutes':(rest?'Quiet day: ':'')+'5-second probe')+(win?'':', round the clock')+', next '+(s.nextAt?hm(Math.max(s.nextAt,now)):'soon');}\n// 8 Nov 2026: while today's supply is still open, add today's running summary from the daily supply record (same source as Previous), with the fill result once 80% or 91% is reached.\n{const sd=((global.get('supplyDays')||{}).days||{})[dstr(now)];if(sd&&sd.open){const pumpOn=s.phase==='pumping';const parts=[];const oc=String(sd.outcome||'');if(oc.indexOf('completed')===0&&!s.done)parts.push('fill completed (91%)');else if(oc.indexOf('successful')===0)parts.push('fill successful (80%)');if(sd.water_first_seen)parts.push('water since '+sd.water_first_seen);if(sd.pump_min>0)parts.push('pump ran '+sd.pump_total+(sd.pump_from?' ('+sd.pump_from+' to '+(pumpOn?'now':sd.pump_to)+')':''));if(sd.tank_12pm_6pm)parts.push('tank '+sd.tank_12pm_6pm);if(parts.length)st=st+'. Today: '+parts.join(', ')+'.';}}\nlet cur='Quiet';\nif(s.ev){const e=s.ev;const f0=e.firstFlowAt||e.openedAt;const flowPart=`Flow event: since ${hm(f0)} (${mins(now-f0)} min)`;let fillPart;if(e.kind==='supply')fillPart='no fill yet';else if(e.kind==='failed')fillPart='last fill failed, retry at the next flush';else fillPart=`fill: ${e.runs>1?'latest pump run':'pump'} since ${hm(e.acceptedAt||e.openedAt)}, ${Math.round(e.runMs/60000)} min pumped${e.kind==='successful'?' (80% reached)':''}${e.kind==='completed'?' (91% reached)':''}`;cur=`${flowPart}; ${fillPart}${e.weakFlow?', weak flow '+mins(e.weakMs||0)+' min':''}${(e.manualMs||0)>=60000?', manual input '+mins(e.manualMs)+' min':''}${e.mode==='manual'?', manual flow event':', good flow event'}`;}\nconst fix=(e)=>{if(e.grade!=='false_positive')return e.grade;const ms=(e.lastActivityAt||e.openedAt)-e.openedAt;return ms>=1800000?(e.targetMet?'successful':'unsuccessful_supply'):'brief_supply';};\nconst ev=(s.events||[]).map(e=>Object.assign({},e,{grade:fix(e)}));\nlet last='None yet';\nif(ev.length){const e=ev[ev.length-1];last=`${e.id}: ${String(e.grade).replace(/_/g,' ')} (${e.reason}), ${hm(e.openedAt)}-${hm(e.closedAt)}, ${e.runs} run(s), ${Math.round(e.runMs/60000)} min pumped, ${e.mode==='manual'?'manual':'good'} flow`;}\nconst today=dstr(now);\nconst td=ev.filter(e=>e.closeDate===today);\nconst c=(g)=>td.filter(e=>e.grade===g).length;\nconst fills=c('successful')+c('unsuccessful_system')+c('unsuccessful_supply')+c('unsuccessful_quality');\nconst todayText=`${fills} fill event(s) (${c('successful')} successful), ${c('brief_supply')+c('false_positive')} supply-only event(s), ${Number.isFinite(s.runtime)?Math.round(s.runtime*60):0} min pumped`;\nconst qs=global.get('qwenSummary')||null;const qh=global.get('qwenHealth')||null;\nconst sigNow=[s.phase,s.sub,s.ev?s.ev.kind:'',s.fe?s.fe.confirmed:'',s.fe?s.fe.drainCount:'',s.fe?Boolean(s.fe.pp):'',s.done,s.manual,(s.events||[]).length].join('|');\nconst fresh=Boolean(qs&&now-qs.at<(qs.validMs||660000)&&qs.sig===sigNow&&qs.lines);\nconst L=(k,fb)=>fresh&&qs.lines[k]?qs.lines[k]:fb;\nconst hb=(b.reports||[]).slice(-1)[0];\nconst hbText=hb?(now-hb.t<1800000?'OK, '+hm(hb.t):'late, last '+hm(hb.t)):'no report yet';\nconst lvls={0:'level 0 (read-only)',1:'level 1 (proposes, you approve)',2:'level 2 (small changes, tells you)'};\nconst lvl=lvls[global.get('qwenLevel')===undefined?1:global.get('qwenLevel')]||lvls[1];\nconst mdl=qh&&qh.model?String(qh.model).replace(/^[^/]*\\//,'').replace(/:free$/,''):'';\nconst reach=!qh?'not checked yet':(qh.ok?'reachable'+(mdl?' ('+mdl+')':'')+', last reply '+hm(qh.lastOk):'UNREACHABLE since '+hm(qh.since)+(qh.lastOk?' (last reachable '+hm(qh.lastOk)+')':'')+(qh.error?' - '+String(qh.error).slice(0,40):''));\nlet bot='Heartbeat '+hbText+' | Control '+lvl+' | Model '+reach;\nif(r0f(b)){bot+=' | Flags: '+r0f(b);}\nfunction r0f(bb){const rr=(bb.reports||[]).slice(-1)[0];return rr&&(rr.flags||[]).length?rr.flags.join(', '):'';}\n// Status card (5 Nov 2026): Controller = live code status; Previous = last event pump runs/breaks + tank at 12 PM and 6 PM; Upcoming = next supply date and time only.\nconst pe=global.get('prevEventText');const lastId=ev.length?ev[ev.length-1].id:null;\nconst vals={'input_text.water_controller_status':cut(st),'input_text.water_current_event':cut(L('event',cur)),'input_text.water_last_event':cut(pe&&pe.id===lastId&&pe.text?pe.text:last),'input_text.water_today_summary':cut(L('today',todayText)),'input_text.water_bot_status':cut(bot)};\n{const ww=global.get('waterWeek');let up='Updating forecast';if(ww&&ww.next&&ww.next.date&&ww.next.date>=today){const tm=new Date(Date.parse(today+'T12:00:00Z')+86400000).toISOString().slice(0,10);const rel=ww.next.date===today?'Today, ':(ww.next.date===tm?'Tomorrow, ':'');up=rel+(ww.next.label||ww.next.date)+(ww.window?', around '+String(ww.window).replace(' - ',' – '):'');}vals['input_text.water_forecast']=cut(up);}\nconst prev=context.get('prev')||{};const out=[];\nfor(const [ent,v] of Object.entries(vals)){if(prev[ent]!==v){out.push({payload:{action:'input_text.set_value',target:{entity_id:ent},data:{value:v}}});prev[ent]=v;}}\ncontext.set('prev',prev);\nreturn out.length?[out]:null;\n",
+    "func": "const s=flow.get('waterSupplyState');const b=flow.get('bot')||{};\nif(!s)return null;\nconst now=Date.now();\nconst t12=(ms)=>new Intl.DateTimeFormat('en-US',{timeZone:'Asia/Kolkata',hour:'numeric',minute:'2-digit',hour12:true}).format(new Date(ms)).replace(/ /g,' ');\nconst hm=t12;\nconst dstr=(ms)=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata'}).format(new Date(ms));\nconst mins=(ms)=>Math.round(ms/60000);\nconst cut=(t)=>String(t).slice(0,255);\nlet st;\nif(!s.lastTick||now-s.lastTick>30000)st='NOT RUNNING: controller has not ticked for '+Math.round((now-(s.lastTick||now))/60000)+' min';\nelse if(s.pause)st='Paused (No Water Day)';\nelse if(s.phase==='manual')st='Manual control: '+Math.max(0,Math.round(((s.manualSince||now)+5400000-now)/60000))+' min left, automatic control is paused';\nelse if(s.phase==='probe')st='Probing: valve open for 3 seconds';\nelse if(s.phase==='drain')st='5-min flush: drain open, watching TDS ('+Math.max(0,Math.round((((s.drain&&s.drain.startedAt)||now)+300000-now)/60000))+' min left)';\nelse if(s.phase==='closing_for_pump')st='Starting pump pulse';\nelse if(s.phase==='pumping')st=(s.run&&s.run.accepted===false?'Pump pulse: checking TDS for 50 s':'Filling for '+mins(now-((s.run&&s.run.startedAt)||now))+' min, TDS accepted')+(Number.isFinite(s.flow)?', flow '+Math.round(s.flow*10)/10:'');\nelse if(s.phase==='waiting_state')st='Waiting for device states';\nelse if(s.phase==='interlock_fault')st='FAULT: pump and valve both on, recovering';\nelse{const lp=global.get('leanParams')||{};const win=Boolean(lp.windowEnabled);const w0=win?(lp.windowStartMin||720):0,w1=win?(lp.windowEndMin||1080):1440;const q={};for(const x of new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Kolkata',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date(now)))if(x.type!=='literal')q[x.type]=x.value;const mm=Number(q.hour)*60+Number(q.minute);const clock=(m)=>{const h=Math.floor(m/60),mi=m%60;return (h%12||12)+':'+String(mi).padStart(2,'0')+' '+(h<12?'AM':'PM');};\nconst se=global.get('supplyExpect');const rest=Boolean(se&&se.date===dstr(now)&&se.expected==='none'&&!s.fe&&!s.ev);const wEnd=w1;\n// 23 Nov 2026: wording for controller v6 (3 s probes every 15 min, round the clock unless a window is set; 5-min flushes every 15 min until TDS falls; pump pulses every 30 min after weak flow).\nconst fe=s.fe;const sc=s.stopCause||{};const every=rest?'30':'15';\nif(s.done)st='Pumping done for today'+(sc.category==='target'?': tank reached 91%, valve-only probes continue':(sc.category==='supply'?': two pump pulses found no good flow':''));\nelse if(fe&&fe.confirmed&&s.nextPumpAt>now)st='Water found at '+hm(fe.firstFlowAt)+'; next pump pulse at '+hm(s.nextPumpAt)+(fe.mode==='pulse'&&sc.category==='supply'?' (every 30 min after weak flow)':'');\nelse if(fe&&fe.confirmed&&fe.nextDrainAt&&now<fe.nextDrainAt)st='Water found at '+hm(fe.firstFlowAt)+'; TDS not falling yet, next 5-min flush at '+hm(fe.nextDrainAt);\nelse if(fe&&fe.confirmed)st='Water found at '+hm(fe.firstFlowAt)+'; starting a 5-min flush';\nelse if(win&&mm<w0)st='Idle, probes start at '+clock(w0);else if(win&&mm>=wEnd)st='Idle, probing is over for today (next at '+clock(w0)+')';else st=((s.learn&&!s.learn.done)?'Learning ('+s.learn.supply+'/2 supply, '+s.learn.fill+'/2 fill, '+s.learn.completed+'/1 completed), 5-second probe every 15 minutes':(rest?'Quiet day: ':'')+'5-second probe')+(win?'':', round the clock')+', next '+(s.nextAt?hm(Math.max(s.nextAt,now)):'soon');}\n// 8 Nov 2026: while today's supply is still open, add today's running summary from the daily supply record (same source as Previous), with the fill result once 80% or 91% is reached.\n{const sd=((global.get('supplyDays')||{}).days||{})[dstr(now)];if(sd&&sd.open){const pumpOn=s.phase==='pumping';const parts=[];const oc=String(sd.outcome||'');if(oc.indexOf('completed')===0&&!s.done)parts.push('fill completed (91%)');else if(oc.indexOf('successful')===0)parts.push('fill successful (80%)');if(sd.water_first_seen)parts.push('water since '+sd.water_first_seen);if(sd.pump_min>0)parts.push('pump ran '+sd.pump_total+(sd.pump_from?' ('+sd.pump_from+' to '+(pumpOn?'now':sd.pump_to)+')':''));if(sd.tank_12pm_6pm)parts.push('tank '+sd.tank_12pm_6pm);if(parts.length)st=st+'. Today: '+parts.join(', ')+'.';}}\nlet cur='Quiet';\nif(s.ev){const e=s.ev;const f0=e.firstFlowAt||e.openedAt;const flowPart=`Flow event: since ${hm(f0)} (${mins(now-f0)} min)`;let fillPart;if(e.kind==='supply')fillPart='no fill yet';else if(e.kind==='failed')fillPart='last fill failed, retry at the next flush';else fillPart=`fill: ${e.runs>1?'latest pump run':'pump'} since ${hm(e.acceptedAt||e.openedAt)}, ${Math.round(e.runMs/60000)} min pumped${e.kind==='successful'?' (80% reached)':''}${e.kind==='completed'?' (91% reached)':''}`;cur=`${flowPart}; ${fillPart}${e.weakFlow?', weak flow '+mins(e.weakMs||0)+' min':''}${(e.manualMs||0)>=60000?', manual input '+mins(e.manualMs)+' min':''}${e.mode==='manual'?', manual flow event':', good flow event'}`;}\nconst fix=(e)=>{if(e.grade!=='false_positive')return e.grade;const ms=(e.lastActivityAt||e.openedAt)-e.openedAt;return ms>=1800000?(e.targetMet?'successful':'unsuccessful_supply'):'brief_supply';};\nconst ev=(s.events||[]).map(e=>Object.assign({},e,{grade:fix(e)}));\nlet last='None yet';\nif(ev.length){const e=ev[ev.length-1];last=`${e.id}: ${String(e.grade).replace(/_/g,' ')} (${e.reason}), ${hm(e.openedAt)}-${hm(e.closedAt)}, ${e.runs} run(s), ${Math.round(e.runMs/60000)} min pumped, ${e.mode==='manual'?'manual':'good'} flow`;}\nconst today=dstr(now);\nconst td=ev.filter(e=>e.closeDate===today);\nconst c=(g)=>td.filter(e=>e.grade===g).length;\nconst fills=c('successful')+c('unsuccessful_system')+c('unsuccessful_supply')+c('unsuccessful_quality');\nconst todayText=`${fills} fill event(s) (${c('successful')} successful), ${c('brief_supply')+c('false_positive')} supply-only event(s), ${Number.isFinite(s.runtime)?Math.round(s.runtime*60):0} min pumped`;\nconst qs=global.get('qwenSummary')||null;const qh=global.get('qwenHealth')||null;\nconst sigNow=[s.phase,s.sub,s.ev?s.ev.kind:'',s.fe?s.fe.confirmed:'',s.fe?s.fe.drainCount:'',s.fe?Boolean(s.fe.pp):'',s.done,s.manual,(s.events||[]).length].join('|');\nconst fresh=Boolean(qs&&now-qs.at<(qs.validMs||660000)&&qs.sig===sigNow&&qs.lines);\nconst L=(k,fb)=>fresh&&qs.lines[k]?qs.lines[k]:fb;\n// 5 Dec 2026: Node-RED water bot retired; Hermes on TrueNAS watches the water system now.\nlet bot='Retired 5 Dec 2026: Hermes on TrueNAS now watches the water system';\n// Status card (5 Nov 2026): Controller = live code status; Previous = last event pump runs/breaks + tank at 12 PM and 6 PM; Upcoming = next supply date and time only.\nconst pe=global.get('prevEventText');const lastId=ev.length?ev[ev.length-1].id:null;\nconst vals={'input_text.water_controller_status':cut(st),'input_text.water_current_event':cut(L('event',cur)),'input_text.water_last_event':cut(pe&&pe.id===lastId&&pe.text?pe.text:last),'input_text.water_today_summary':cut(L('today',todayText)),'input_text.water_bot_status':cut(bot)};\n{const ww=global.get('waterWeek');let up='Updating forecast';if(ww&&ww.next&&ww.next.date&&ww.next.date>=today){const tm=new Date(Date.parse(today+'T12:00:00Z')+86400000).toISOString().slice(0,10);const rel=ww.next.date===today?'Today, ':(ww.next.date===tm?'Tomorrow, ':'');up=rel+(ww.next.label||ww.next.date)+(ww.window?', around '+String(ww.window).replace(' - ',' – '):'');}vals['input_text.water_forecast']=cut(up);}\nconst prev=context.get('prev')||{};const out=[];\nfor(const [ent,v] of Object.entries(vals)){if(prev[ent]!==v){out.push({payload:{action:'input_text.set_value',target:{entity_id:ent},data:{value:v}}});prev[ent]=v;}}\ncontext.set('prev',prev);\nreturn out.length?[out]:null;\n",
     "outputs": 1,
     "timeout": 0,
     "noerr": 0,
@@ -882,26 +612,8 @@
     "y": 1340,
     "wires": [
       [
-        "wu-pred-llm",
+        "wu-pred-ai-in",
         "wu-pred-tee"
-      ]
-    ]
-  },
-  {
-    "id": "wu-pred-llm",
-    "type": "llm-call",
-    "z": "wu-tab",
-    "name": "qwen2.5:7b forecast",
-    "llmConfig": "wb-llm",
-    "systemPrompt": "You are the forecasting analyst for a household water supply fed by a municipal line. You receive FACTS computed from the system's own database, including candidate values. Judge them: change a candidate only if the facts justify it, otherwise keep it. Never invent dates or numbers the facts do not support, and use low confidence when the data is thin. Reply with one JSON object only, no other text. For a day forecast: {\"today_chance\": number from 0 to 1, \"next_supply_date\": \"YYYY-MM-DD\", \"start_from\": \"HH:MM\", \"start_to\": \"HH:MM\", \"confidence\": \"low\", \"note\": \"under 18 words: the main caveat or what to watch\"}. For an open event: {\"real_fill_chance\": number from 0 to 1, \"likely_end\": \"HH:MM\", \"confidence\": \"low\", \"note\": \"under 18 words\"}. confidence is one of low, medium or high. Use 24-hour HH:MM inside the JSON.",
-    "temperature": 0.2,
-    "jsonMode": false,
-    "maxTokens": 300,
-    "x": 1320,
-    "y": 1340,
-    "wires": [
-      [
-        "wu-pred-parse"
       ]
     ]
   },
@@ -1463,7 +1175,7 @@
     "id": "ai-cfg",
     "type": "function",
     "name": "AI config: roles, model pins, budget (edit here)",
-    "func": "// Water AI core config. Edit here, then Deploy AND press the 'On start: AI config' inject (a node-only deploy does not re-run it).\n// PROVIDER: 'openwebui' or 'freellmapi'. Every AI path (ai-prep, ai-result, model list, bench) reads global omniUrl/omniKey set below.\n// The 'wb-llm' config node (observer report, forecast) has its own baseUrl/apiKey and must be switched by hand to match.\nconst PROVIDER = 'openwebui';\nif (!global.get('freellmKey') && global.get('omniKey') && String(global.get('omniUrl') || '').indexOf(':3001') >= 0) global.set('freellmKey', global.get('omniKey'));\nconst providers = {\n  openwebui:  { url: 'http://192.168.1.18:31028/api', key: 'sk-REDACTED' },\n  freellmapi: { url: 'http://192.168.1.18:3001/v1',   key: global.get('freellmKey') || '' }\n};\nconst pv = providers[PROVIDER];\nglobal.set('aiProvider', PROVIDER);\nglobal.set('omniUrl', pv.url);\nglobal.set('omniKey', pv.key);\n// models: first entry is the pin, then fallbacks; 'auto' is always added as the last fallback.\n// ai-prep skips any model the provider reports as not ready and any model parked after 429/503/timeout.\n// 2 Nov 2026: poolside-laguna-s-2.1 removed; gemini-3.6-flash added as agent/analyst fallback.\n// 2 Nov 2026: writer = 3.1-flash-lite, 3.5-flash-lite, flash-lite (2.5-flash-lite removed: 404 upstream).\n// 7 Nov 2026: agent = gemini-3.6-flash first (fast, tool calls pass the bench); nemotron (thinking model, empty replies on long /insights) is now the fallback. Free models only.\nglobal.set('aiRoles', {\n  agent:   { models: ['gemini-3.6-flash', 'nemotron-3-ultra-550b'], maxTokens: 800,  timeoutMs: 45000 },\n  analyst: { models: ['nemotron-3-ultra-550b', 'gemini-3.6-flash'], maxTokens: 1200, timeoutMs: 60000 },\n  writer:  { models: ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-flash-lite'], maxTokens: 250, timeoutMs: 20000 }\n});\nglobal.set('aiBudget', { perHour: 80, softDay: 400, hardDay: 600, hardAllow: ['tg-owner', 'email-6pm'] });\nconst r = global.get('aiRoles');\nnode.status({ fill: 'green', shape: 'dot', text: PROVIDER + ' | agent ' + r.agent.models[0] + ' | writer ' + r.writer.models[0] });\nreturn null;",
+    "func": "// Water AI core config. Edit here, then Deploy AND press the 'On start: AI config' inject (a node-only deploy does not re-run it).\n// Every AI path (ai-prep, ai-result, model list, bench, forecast) reads global omniUrl/omniKey set below.\n// 5 Dec 2026: Open WebUI retired (app stopped); provider is FreeLLMAPI only. All roles use FreeLLMAPI's 'auto' router,\n// so renamed or removed upstream models no longer break anything. Chat and deeper questions go to Hermes (its own Telegram bot).\nconst PROVIDER = 'freellmapi';\nif (!global.get('freellmKey') && global.get('omniKey') && String(global.get('omniUrl') || '').indexOf(':3001') >= 0) global.set('freellmKey', global.get('omniKey'));\nconst providers = {\n  freellmapi: { url: 'http://192.168.1.18:3001/v1', key: global.get('freellmKey') || '' }\n};\nconst pv = providers[PROVIDER];\nglobal.set('aiProvider', PROVIDER);\nglobal.set('omniUrl', pv.url);\nglobal.set('omniKey', pv.key);\n// models: first entry is the pin, then fallbacks; 'auto' is always added as the last fallback by ai-prep.\nglobal.set('aiRoles', {\n  agent:   { models: ['auto'], maxTokens: 800,  timeoutMs: 45000 },\n  analyst: { models: ['auto'], maxTokens: 1200, timeoutMs: 60000 },\n  writer:  { models: ['auto'], maxTokens: 250,  timeoutMs: 20000 }\n});\nglobal.set('aiBudget', { perHour: 80, softDay: 400, hardDay: 600, hardAllow: ['tg-owner', 'email-6pm'] });\nnode.status({ fill: pv.key ? 'green' : 'red', shape: 'dot', text: PROVIDER + ' | all roles: auto' + (pv.key ? '' : ' | NO KEY') });\nreturn null;",
     "outputs": 1,
     "timeout": 0,
     "noerr": 0,
@@ -3000,7 +2712,7 @@
     "type": "telegram receiver",
     "wires": [
       [
-        "wt-route"
+        "wt-chatgate"
       ],
       []
     ],
@@ -4064,6 +3776,87 @@
     ],
     "x": 560,
     "y": 5680,
+    "z": "wu-tab"
+  },
+  {
+    "finalize": "",
+    "func": "// 5 Dec 2026: forecast moved off the old Open WebUI llm-call node onto the shared ai-call route (FreeLLMAPI auto).\nconst SYS = 'You are the forecasting analyst for a household water supply fed by a municipal line. You receive FACTS computed from the system\\'s own database, including candidate values. Judge them: change a candidate only if the facts justify it, otherwise keep it. Never invent dates or numbers the facts do not support, and use low confidence when the data is thin. Reply with one JSON object only, no other text. For a day forecast: {\"today_chance\": number from 0 to 1, \"next_supply_date\": \"YYYY-MM-DD\", \"start_from\": \"HH:MM\", \"start_to\": \"HH:MM\", \"confidence\": \"low\", \"note\": \"under 18 words: the main caveat or what to watch\"}. For an open event: {\"real_fill_chance\": number from 0 to 1, \"likely_end\": \"HH:MM\", \"confidence\": \"low\", \"note\": \"under 18 words\"}. confidence is one of low, medium or high. Use 24-hour HH:MM inside the JSON.';\nmsg.ai = { role: 'analyst', caller: 'forecast', maxTokens: 300, temperature: 0.2, messages: [ { role: 'system', content: SYS }, { role: 'user', content: String(msg.payload || '') } ] };\nreturn msg;",
+    "id": "wu-pred-ai-in",
+    "initialize": "",
+    "libs": [],
+    "name": "Forecast: build ai-call request (analyst)",
+    "noerr": 0,
+    "outputs": 1,
+    "timeout": 0,
+    "type": "function",
+    "wires": [
+      [
+        "wu-pred-call"
+      ]
+    ],
+    "x": 1210,
+    "y": 1300,
+    "z": "wu-tab"
+  },
+  {
+    "id": "wu-pred-call",
+    "linkType": "static",
+    "links": [
+      "ai-call-in"
+    ],
+    "name": "call ai-call (forecast)",
+    "timeout": "90",
+    "type": "link call",
+    "wires": [
+      [
+        "wu-pred-ai-out"
+      ]
+    ],
+    "x": 1320,
+    "y": 1340,
+    "z": "wu-tab"
+  },
+  {
+    "finalize": "",
+    "func": "const r = (msg.ai && msg.ai.result) || {};\nmsg.payload = r.ok ? String(r.text || '') : '';\nnode.status(r.ok ? { fill: 'green', shape: 'dot', text: 'forecast via ' + (r.model || 'auto') } : { fill: 'yellow', shape: 'ring', text: 'forecast AI: ' + (r.outcome || 'fail') + ' ' + (r.error || '') });\nreturn msg;",
+    "id": "wu-pred-ai-out",
+    "initialize": "",
+    "libs": [],
+    "name": "Forecast: AI answer to payload",
+    "noerr": 0,
+    "outputs": 1,
+    "timeout": 0,
+    "type": "function",
+    "wires": [
+      [
+        "wu-pred-parse"
+      ]
+    ],
+    "x": 1460,
+    "y": 1300,
+    "z": "wu-tab"
+  },
+  {
+    "finalize": "",
+    "func": "// 5 Dec 2026: @yourwaterbot keeps water alerts, group notices and /status, /week, /insights.\n// Free chat moved to Hermes (its own Telegram bot). Free text and /chat get a pointer instead of an AI reply.\nconst p = msg.payload || {};\nif (typeof p.content !== 'string' || !p.chatId) return [msg, null];\nconst text = p.content.trim();\nconst chatId = Number(p.chatId);\nconst isCmd = text.startsWith('/');\nconst cmd = isCmd ? text.slice(1).split(/[\\s@]/)[0].toLowerCase() : '';\nconst mentionsBot = /@yourwaterbot\\b/i.test(text);\nconst privateChat = chatId > 0;\nconst freeChat = !isCmd && (privateChat || mentionsBot);\nif (!freeChat && cmd !== 'chat') return [msg, null];\nconst reply = 'Chat has moved to Hermes, the home AI assistant. Message the Hermes bot for questions. I now send water alerts and answer /status, /week and /insights.';\nconst opts = privateChat ? {} : { reply_to_message_id: p.messageId };\nreturn [null, { payload: { chatId, type: 'message', content: reply, options: opts } }];",
+    "id": "wt-chatgate",
+    "initialize": "",
+    "libs": [],
+    "name": "Chat moved to Hermes (gate)",
+    "noerr": 0,
+    "outputs": 2,
+    "timeout": 0,
+    "type": "function",
+    "wires": [
+      [
+        "wt-route"
+      ],
+      [
+        "fmt-tg"
+      ]
+    ],
+    "x": 270,
+    "y": 2300,
     "z": "wu-tab"
   }
 ]
