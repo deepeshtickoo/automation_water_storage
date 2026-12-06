@@ -2,6 +2,10 @@
 
 Published automatically from the live Node-RED instance.
 
+## v1.2.11 (2026-12-06)
+
+Nightly sync: changes in Water System.
+
 ## v1.2.10 (2026-12-05)
 
 Nightly sync: changes in Water System.
